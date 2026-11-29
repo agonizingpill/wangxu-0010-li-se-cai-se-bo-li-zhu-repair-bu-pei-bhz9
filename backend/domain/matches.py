@@ -6,9 +6,10 @@ from core.access import allow
 from core.db import transaction
 from core.errors import DomainError
 from core.jobs import enqueue
+from domain.calibration import bead_dry_lab, enabled_conversions
 from domain.contracts import MatchIn
 from domain.coupons import samples
-from domain.estimator import MAX_CANDIDATE_DELTA, feature, train
+from domain.estimator import MAX_CANDIDATE_DELTA, train
 from domain.intake import get_socket
 from domain.lab import delta_e, from_row
 from domain.stock import inventory, physical_fit
@@ -52,19 +53,29 @@ def calculate(conn, socket_code, medium):
     socket = get_socket(conn, socket_code, lock=True)
     target = from_row(socket, "target")
     fitted, model_evidence = train(samples(conn, medium))
+    conversions = enabled_conversions(conn)
     candidates = []
     for bead in inventory(conn, 150):
         fit = physical_fit(socket, bead)
-        predicted = fitted.predict([feature(bead)])[0]
+        dry_lab, calibration = bead_dry_lab(bead, conversions)
+        candidate = {"bead_code": bead["code"], "archive_lot": bead["archive_lot"],
+                     "available": bead["available"], **fit, "calibration": calibration}
+        if dry_lab is None:
+            candidates.append({**candidate, "predicted_lab": None, "delta_e76": None,
+                               "within_color_tolerance": False})
+            continue
+        predicted = fitted.predict([(*dry_lab, bead["reflection_pct"])])[0]
         color_delta = round(delta_e(predicted, target), 4)
-        candidates.append({
-            "bead_code": bead["code"], "archive_lot": bead["archive_lot"], "available": bead["available"],
-            **fit, "predicted_lab": [round(float(value), 4) for value in predicted],
-            "delta_e76": color_delta, "within_color_tolerance": color_delta <= MAX_CANDIDATE_DELTA,
-        })
-    candidates.sort(key=lambda row: (not row["fits"], not row["available"], row["delta_e76"], row["bead_code"]))
+        candidate.update(predicted_lab=[round(float(value), 4) for value in predicted],
+                         delta_e76=color_delta,
+                         within_color_tolerance=color_delta <= MAX_CANDIDATE_DELTA)
+        candidates.append(candidate)
+    candidates.sort(key=lambda row: (row["delta_e76"] is None, not row["fits"], not row["available"],
+                                     row["delta_e76"] or 0.0, row["bead_code"]))
     evidence = {"target_lab": [round(value, 4) for value in target],
-                "reference": model_evidence, "candidates": candidates}
+                "reference": model_evidence,
+                "enabled_calibration_batches": sorted(conversions),
+                "candidates": candidates}
     queued = conn.execute("""
         SELECT id FROM jobs WHERE kind='bead_match' AND status='queued' AND payload->>'socket'=%s
         """, (socket_code,)).fetchone()

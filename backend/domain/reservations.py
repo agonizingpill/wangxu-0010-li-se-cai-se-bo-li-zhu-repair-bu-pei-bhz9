@@ -27,6 +27,8 @@ def eligible(socket, bead, match):
     candidate = next((row for row in match["evidence"]["candidates"] if row["bead_code"] == bead["code"]), None)
     if candidate is None:
         raise DomainError(409, "Selected spare bead is not in this matching run")
+    if candidate["delta_e76"] is None:
+        raise DomainError(409, "Spare bead calibration batch was not enabled for this matching run")
     if not match["evidence"]["reference"]["within_validation_threshold"]:
         raise DomainError(409, "Mock medium has insufficient color validation")
     if not candidate["within_color_tolerance"]:

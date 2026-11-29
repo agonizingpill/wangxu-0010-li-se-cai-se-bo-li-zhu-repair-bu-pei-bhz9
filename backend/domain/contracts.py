@@ -3,7 +3,7 @@ from datetime import date
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9-]{2,35}$")]
 Channel = Annotated[int, Field(ge=0, le=255)]
@@ -19,6 +19,11 @@ class LockState(StrEnum):
     LOCKED = "locked"
     WITHDRAWN = "withdrawn"
     WITNESSED = "witnessed"
+
+
+class Instrument(StrEnum):
+    REFERENCE = "reference"
+    NEW = "new"
 
 
 class ObjectIn(BaseModel):
@@ -47,6 +52,14 @@ class BeadIn(BaseModel):
     thickness_mm: float = Field(ge=0.5, le=30)
     dry_rgb: RGB
     reflection_pct: float = Field(ge=0, le=100)
+    instrument: Instrument = Instrument.REFERENCE
+    calibration_batch: Code | None = None
+
+    @model_validator(mode="after")
+    def batch_only_for_new_instrument(self):
+        if self.instrument == Instrument.REFERENCE and self.calibration_batch is not None:
+            raise ValueError("Reference-instrument beads are compared directly without a calibration batch")
+        return self
 
 
 class SampleIn(BaseModel):
@@ -61,6 +74,23 @@ class SampleIn(BaseModel):
 
 class MatchIn(BaseModel):
     medium: Medium
+
+
+class CalibrationBatchIn(BaseModel):
+    code: Code
+    note: str = Field(default="", max_length=280)
+
+
+class CardReadingIn(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    card: Code
+    plate: Code
+    instrument: Instrument
+    rgb: RGB
+
+
+class ReadingsIn(BaseModel):
+    readings: list[CardReadingIn] = Field(min_length=1, max_length=64)
 
 
 class BeadLockIn(BaseModel):

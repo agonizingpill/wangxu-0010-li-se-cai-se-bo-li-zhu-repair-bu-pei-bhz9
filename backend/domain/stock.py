@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from core.access import allow
 from core.db import transaction
 from core.errors import DomainError
-from domain.contracts import BeadIn
+from domain.contracts import BeadIn, Instrument
 
 router = APIRouter(prefix="/bead-stock", tags=["Provenance and size shelves"])
 
@@ -40,12 +40,32 @@ def shelves(limit: int = Query(40, ge=1, le=150), _actor=Depends(allow())):
         return {"beads": inventory(conn, limit)}
 
 
+def registration_batch(conn, body):
+    """Stamp a new-instrument bead with the calibration batch current at registration."""
+    if body.instrument == Instrument.REFERENCE:
+        return None
+    if body.calibration_batch is not None:
+        found = conn.execute("SELECT 1 FROM calibration_batches WHERE code=%s",
+                             (body.calibration_batch,)).fetchone()
+        if found is None:
+            raise DomainError(404, "Calibration batch not found")
+        return body.calibration_batch
+    row = conn.execute("""
+        SELECT code FROM calibration_batches WHERE status='enabled'
+        ORDER BY enabled_at DESC,code DESC LIMIT 1
+        """).fetchone()
+    if row is None:
+        raise DomainError(409, "No enabled calibration batch is available for the new instrument")
+    return row["code"]
+
+
 @router.post("", status_code=201)
 def register_bead(body: BeadIn, _actor=Depends(allow("admin"))):
     with transaction() as conn:
+        batch = registration_batch(conn, body)
         return conn.execute("""
             INSERT INTO bead_inventory(code,archive_lot,provenance_note,diameter_mm,thickness_mm,
-                                       dry_r,dry_g,dry_b,reflection_pct)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
+                                       dry_r,dry_g,dry_b,reflection_pct,instrument,calibration_batch)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
             """, (body.code, body.archive_lot, body.provenance_note, body.diameter_mm, body.thickness_mm,
-                  *body.dry_rgb, body.reflection_pct)).fetchone()
+                  *body.dry_rgb, body.reflection_pct, body.instrument.value, batch)).fetchone()
